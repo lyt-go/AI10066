@@ -1,5 +1,4 @@
-"""Local TF-IDF nearest-example classifier with abstention and reviewed examples."""
-
+"""Local TF-IDF 语音指令识别器 with abstention and reviewed examples for AI10066."""
 from collections import Counter
 from contextlib import closing
 from math import log, sqrt
@@ -11,47 +10,58 @@ import sqlite3
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/api/triage", tags=["反馈分拣"])
+router = APIRouter(prefix="/api/voice", tags=["语音指令识别器"])
 SAMPLES = {
-    "播放体验": [
-        "视频播放时画面卡顿没有声音",
-        "暂停后重新播放音频会断断续续",
-        "调整播放速度以后字幕不同步",
-        "播放器一直缓冲，进度条无法拖动",
+    "播放音乐": [
+        "播放周杰伦的晴天",
+        "放一首轻音乐",
+        "来点摇滚乐",
+        "播放我的收藏歌单",
+        "下一首"
     ],
-    "账户登录": [
-        "换了手机号以后登录收不到验证码",
-        "账户登录提示验证码过期",
-        "找回密码后账号无法登录",
-        "登录页面验证身份后又跳回登录页",
+    "查询天气": [
+        "今天天气怎么样",
+        "明天会下雨吗",
+        "深圳未来一周天气",
+        "北京的温度是多少",
+        "上海今天空气质量如何"
     ],
-    "内容检索": [
-        "搜索关键词没有对应结果",
-        "搜索结果翻页后重复出现",
-        "筛选日期以后找不到文章",
-        "检索内容时建议词和标题不匹配",
+    "设定闹钟": [
+        "帮我设一个明天早上7点的闹钟",
+        "定一个30分钟的计时器",
+        "提醒我下午3点开会",
+        "设置每周一上午9点的重复闹钟"
     ],
+    "导航路线": [
+        "导航到最近的加油站",
+        "去天安门广场怎么走",
+        "搜索附近的餐厅",
+        "回家",
+        "到公司最快路线"
+    ],
+    "发送消息": [
+        "给妈妈发消息说我晚上回家吃饭",
+        "发微信给老板会议推迟了",
+        "回复小明的消息说好的",
+        "发短信给13800138000说我在路上"
+    ]
 }
-
 
 class Input(BaseModel):
     text: str = Field(min_length=2, max_length=1500, pattern=r"\S")
 
-
 class Review(BaseModel):
     label: str
 
-
 def connect():
-    path = Path(os.environ.get("TRIAGE_DB", "runtime/triage.sqlite3"))
+    path = Path(os.environ.get("VOICE_DB", "runtime/voice.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute(
-        "CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, text TEXT NOT NULL, suggested TEXT, score REAL, example TEXT, reviewed TEXT)"
+        "CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, text TEXT NOT NULL, suggested TEXT, score REAL, example TEXT, reviewed TEXT)"
     )
     return db
-
 
 def tokens(text):
     chunks = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.lower())
@@ -64,7 +74,6 @@ def tokens(text):
             else [chunk[i : i + 2] for i in range(len(chunk) - 1)]
         )
     )
-
 
 def classify(text, examples):
     documents = [tokens(sample) for _, sample in examples]
@@ -92,7 +101,6 @@ def classify(text, examples):
     certain = score >= 0.18 and score - runner_up >= 0.055
     return (best if certain else None, round(score, 4), sample if score else None)
 
-
 @router.post("/predict")
 def predict(item: Input):
     text = item.text.strip()
@@ -100,15 +108,14 @@ def predict(item: Input):
         raise HTTPException(422, "请至少输入两个字符")
     with closing(connect()) as db, db:
         base = [(k, s) for k, samples in SAMPLES.items() for s in samples]
-        # A reviewed correction takes precedence over an older label for identical text.
         corpus = {sample: label for label, sample in base}
         for row in db.execute(
-            "SELECT text,reviewed FROM feedback WHERE reviewed IS NOT NULL ORDER BY id"
+            "SELECT text,reviewed FROM records WHERE reviewed IS NOT NULL ORDER BY id"
         ):
             corpus[row["text"]] = row["reviewed"]
         label, score, source = classify(text, [(k, s) for s, k in corpus.items()])
         cursor = db.execute(
-            "INSERT INTO feedback(text,suggested,score,example) VALUES(?,?,?,?)",
+            "INSERT INTO records(text,suggested,score,example) VALUES(?,?,?,?)",
             (text, label, score, source),
         )
         return dict(
@@ -120,7 +127,6 @@ def predict(item: Input):
             reviewed=None,
         )
 
-
 @router.get("/recent")
 def recent():
     with closing(connect()) as db:
@@ -128,18 +134,17 @@ def recent():
             "labels": list(SAMPLES),
             "items": [
                 dict(r)
-                for r in db.execute("SELECT * FROM feedback ORDER BY id DESC LIMIT 25")
+                for r in db.execute("SELECT * FROM records ORDER BY id DESC LIMIT 25")
             ],
         }
-
 
 @router.post("/{item_id}/review")
 def review(item_id: int, item: Review):
     if item.label not in SAMPLES:
-        raise HTTPException(422, "未知主题")
+        raise HTTPException(422, "未知标签")
     with closing(connect()) as db, db:
         if not db.execute(
-            "UPDATE feedback SET reviewed=? WHERE id=?", (item.label, item_id)
+            "UPDATE records SET reviewed=? WHERE id=?", (item.label, item_id)
         ).rowcount:
-            raise HTTPException(404, "反馈不存在")
+            raise HTTPException(404, "记录不存在")
         return dict(id=item_id, reviewed=item.label)
